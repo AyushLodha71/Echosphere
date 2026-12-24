@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import com.ayushlodha.echosphere.data.model.Song
 import kotlinx.coroutines.flow.Flow
 
@@ -16,7 +17,7 @@ interface PlaylistDao {
     @Insert
     suspend fun createPlaylist(playlist: Playlist): Long
 
-    @Query("SELECT * FROM playlists WHERE id != :excludeId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM playlists WHERE id != :excludeId ORDER BY name COLLATE NOCASE ASC")
     fun getAllPlaylists(excludeId: Long): Flow<List<Playlist>>
 
     @Query("DELETE FROM playlists WHERE id = :playlistId")
@@ -24,8 +25,11 @@ interface PlaylistDao {
 
     // --- Songs ---
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSong(song: Song)
+
+    @Query("SELECT playlistId, COUNT(*) AS songCount FROM playlist_song_cross_ref GROUP BY playlistId")
+    fun getSongCounts(): Flow<List<PlaylistSongCount>>
 
     // --- Cross-ref (add song to playlist) ---
 
@@ -50,7 +54,7 @@ interface PlaylistDao {
         INNER JOIN playlist_song_cross_ref
             ON songs.id = playlist_song_cross_ref.songId
         WHERE playlist_song_cross_ref.playlistId = :playlistId
-        ORDER BY playlist_song_cross_ref.position ASC
+        ORDER BY songs.title COLLATE NOCASE ASC
         """
     )
     fun getSongsInPlaylist(playlistId: Long): Flow<List<Song>>
@@ -68,4 +72,22 @@ interface PlaylistDao {
 
     @Query("DELETE FROM playlist_song_cross_ref WHERE playlistId = :playlistId AND songId = :songId")
     suspend fun removeSongFromPlaylist(playlistId: Long, songId: String)
+
+    @Query("SELECT position FROM playlist_song_cross_ref WHERE playlistId = :playlistId AND songId = :songId")
+    suspend fun getPosition(playlistId: Long, songId: String): Int?
+
+    // Removes the song and returns where it was, so Undo can put it back there.
+    @Transaction
+    suspend fun removeAndGetPosition(playlistId: Long, songId: String): Int? {
+        val position = getPosition(playlistId, songId)
+        removeSongFromPlaylist(playlistId, songId)
+        return position
+    }
+
 }
+
+// Holds one row of the count query. Not an @Entity, so it is not a table.
+data class PlaylistSongCount(
+    val playlistId: Long,
+    val songCount: Int
+)

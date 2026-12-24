@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.ayushlodha.echosphere.ui.navigation.Screen
 import com.ayushlodha.echosphere.viewmodel.PlaylistViewModel
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.IconButton
+import com.ayushlodha.echosphere.data.local.Playlist
 
 // Deterministic color from a string, so each playlist card looks distinct
 // even without cover art. Same name -> same color every launch.
@@ -56,7 +59,11 @@ fun LibraryScreen(
     var showDialog by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
 
+    var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
+
     val playlists by playlistViewModel.playlists.collectAsState(initial = emptyList())
+
+    val songCounts by playlistViewModel.songCounts.collectAsState(initial = emptyMap())
 
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 16.dp)) {
 
@@ -77,8 +84,10 @@ fun LibraryScreen(
             item {
                 LibraryCard(
                     label = "Liked Songs",
-                    onClick = { navController.navigate(Screen.Playlist.createRoute(1L)) }
-                ) {
+                    onClick = { navController.navigate(Screen.Playlist.createRoute(1L)) },
+                    subtitle = songCountText(songCounts[PlaylistViewModel.LIKED_PLAYLIST_ID] ?: 0),
+
+                    ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -102,7 +111,7 @@ fun LibraryScreen(
             item {
                 LibraryCard(
                     label = "New playlist",
-                    onClick = { showDialog = true }
+                    onClick = { showDialog = true },
                 ) {
                     Box(
                         modifier = Modifier
@@ -123,7 +132,9 @@ fun LibraryScreen(
             items(playlists) { playlist ->
                 LibraryCard(
                     label = playlist.name,
-                    onClick = { navController.navigate(Screen.Playlist.createRoute(playlist.id)) }
+                    onClick = { navController.navigate(Screen.Playlist.createRoute(playlist.id)) },
+                    subtitle = songCountText(songCounts[playlist.id] ?: 0),
+                    onDelete = { playlistToDelete = playlist },
                 ) {
                     Box(
                         modifier = Modifier
@@ -177,6 +188,30 @@ fun LibraryScreen(
             }
         )
     }
+
+    playlistToDelete?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { playlistToDelete = null },
+            title = { Text("Delete playlist?") },
+            text = {
+                Text("\"${playlist.name}\" (${songCountText(songCounts[playlist.id] ?: 0)}) will be deleted. This can't be undone.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    playlistViewModel.deletePlaylist(playlist.id)
+                    playlistToDelete = null
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
 }
 
 // One grid cell: square art area (the content lambda) + a name label below.
@@ -184,6 +219,8 @@ fun LibraryScreen(
 private fun LibraryCard(
     label: String,
     onClick: () -> Unit,
+    subtitle: String? = null,
+    onDelete: (() -> Unit)? = null,
     art: @Composable () -> Unit
 ) {
     Column(
@@ -198,6 +235,11 @@ private fun LibraryCard(
                 .clip(RoundedCornerShape(12.dp))
         ) {
             art()
+            if (onDelete != null) {
+                IconButton(onClick = onDelete, modifier = Modifier.align(Alignment.TopEnd)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete $label", tint = Color.White)
+                }
+            }
         }
         Text(
             text = label,
@@ -206,5 +248,13 @@ private fun LibraryCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)
         )
+
+        if (subtitle != null) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

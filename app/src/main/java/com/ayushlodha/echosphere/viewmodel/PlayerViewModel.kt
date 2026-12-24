@@ -3,10 +3,12 @@ package com.ayushlodha.echosphere.viewmodel
 import android.app.Application
 import android.content.ComponentName
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -16,12 +18,19 @@ import com.ayushlodha.echosphere.data.remote.RetrofitClient
 import com.ayushlodha.echosphere.data.remote.YoutubeExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val TAG = "PlayerViewModel"
+
+// How long to wait for the backend before extracting on the phone instead.
+private const val BACKEND_TIMEOUT_MS = 5_000L
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -43,7 +52,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _sleepTimerMinutes = MutableStateFlow<Int?>(null)
     val sleepTimerMinutes: StateFlow<Int?> = _sleepTimerMinutes.asStateFlow()
 
+    // The playlist the queue came from, or null (search, home).
+    private val _sourcePlaylistId = MutableStateFlow<Long?>(null)
+    val sourcePlaylistId: StateFlow<Long?> = _sourcePlaylistId.asStateFlow()
+
     private var sleepTimerJob: Job? = null
+    private var playJob: Job? = null      // resolving the song to play now
+    private var prepareJob: Job? = null   // resolving the song that comes after it
 
     private var queue: List<Song> = emptyList()
     private var currentIndex: Int = 0
@@ -65,11 +80,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        // Nothing left to play: either the end of the queue, or the next
+                        // song was not ready in time. Continue, looping back to the start.
                         if (playbackState == Player.STATE_ENDED &&
                             !_repeatOne.value &&
-                            queue.isNotEmpty()
+                            queue.isNotEmpty() &&
+                            playJob?.isActive != true
                         ) {
-                            play(queue, 0)
+                            startAt((currentIndex + 1) % queue.size, skipFailures = true)
                         }
                     }
 
@@ -77,22 +95,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         mediaItem: MediaItem?,
                         reason: Int
                     ) {
-                        _currentSong.value = mediaItem?.let { songFromMediaItem(it) }
+                        // While loading a new song, startAt() already set the state.
+                        if (playJob?.isActive == true) return
 
                         // Derive the true index from what's actually playing, so it never drifts
                         // regardless of who triggered the move (auto, notification, in-app).
-                        val playingId = mediaItem?.mediaId
-                        if (playingId != null) {
-                            val idx = queue.indexOfFirst { it.id == playingId }
-                            if (idx != -1) {
-                                currentIndex = idx
-                                prepareNext()
-                            }
+                        val index = queue.indexOfFirst { it.id == mediaItem?.mediaId }
+                        if (index == -1) {
+                            _currentSong.value = mediaItem?.let { songFromMediaItem(it) }
+                            return
+                        }
+                        currentIndex = index
+                        _currentSong.value = queue[index]
+
+                        // Only a real move needs a new look-ahead, not a repeat of the same song.
+                        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                            reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+                        ) {
+                            prepareNext()
                         }
                     }
 
-                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        android.util.Log.e("PlayerViewModel", "Playback error: ${error.message}", error)
+                    override fun onPlayerError(error: PlaybackException) {
+                        Log.e(TAG, "Playback error: ${error.message}", error)
                         _status.value = "Playback error"
                     }
                 })
@@ -127,60 +152,95 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Set the queue and start playing from startIndex.
-    fun play(songs: List<Song>, startIndex: Int) {
+    fun play(songs: List<Song>, startIndex: Int, playlistId: Long? = null) {
         if (songs.isEmpty()) return
 
+        _sourcePlaylistId.value = playlistId
         queue = songs
-        currentIndex = startIndex
 
-        val song = songs[startIndex]
-
-        if (_currentSong.value?.id == song.id && controller?.isPlaying == false) {
+        // Tapping the paused song resumes it, but the queue behind it may have changed.
+        if (isLoaded(songs[startIndex]) && controller?.isPlaying == false) {
+            playJob?.cancel()
+            currentIndex = startIndex
+            _currentSong.value = songs[startIndex]
+            _status.value = ""
             controller?.play()
+            prepareNext()
             return
         }
 
-        resolveAndPlay(song)
+        startAt(startIndex, skipFailures = false)
     }
 
-    // Resolve a song's stream URL (cache hit -> fileUrl, 404 -> NewPipe); null on failure.
-    private suspend fun resolveUrl(song: Song): String? {
-        return try {
-            val response = RetrofitClient.api.getStream(
-                youtubeId = song.id,
-                title = song.title,
-                artist = song.artist
-            )
-
-            if (response.isSuccessful) {
-                response.body()?.streamUrl
-            } else if (response.code() == 404) {
-                YoutubeExtractor.getAudioUrl(song.id)
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            android.util.Log.e("PlayerViewModel", "Resolve error for ${song.id}", e)
-            null
-        }
+    // True if the player is holding this song and can play it right now.
+    // False after an error or at the end of the song.
+    private fun isLoaded(song: Song): Boolean {
+        val player = controller ?: return false
+        return player.currentMediaItem?.mediaId == song.id &&
+                (player.playbackState == Player.STATE_READY ||
+                        player.playbackState == Player.STATE_BUFFERING)
     }
 
-    // Resolve one song, play it now, then look ahead to the next.
-    private fun resolveAndPlay(song: Song) {
-        _currentSong.value = song
-        _status.value = "Loading..."
+    // Load and play queue[index]. With skipFailures, a song that cannot be
+    // resolved is skipped, trying each song in the queue at most once.
+    private fun startAt(index: Int, skipFailures: Boolean) {
+        // Drop older requests, so a slow one cannot replace this song later.
+        playJob?.cancel()
+        prepareJob?.cancel()
+        controller?.pause()
 
-        viewModelScope.launch {
-            val url = resolveUrl(song)
-            if (url != null) {
+        val songs = queue
+        val attempts = if (skipFailures) songs.size else 1
+
+        playJob = viewModelScope.launch {
+            for (offset in 0 until attempts) {
+                val songIndex = (index + offset) % songs.size
+                val song = songs[songIndex]
+                currentIndex = songIndex
+                _currentSong.value = song
+                _status.value = "Loading..."
+
+                val url = resolveUrl(song) ?: continue
+
                 playUrl(url, song)
                 _status.value = ""
                 prepareNext()
-            } else {
-                _status.value = "Could not play song"
+                return@launch
             }
+            _status.value = "Could not play song"
         }
     }
+
+    // Backend cache first. On a miss, error or timeout, extract on the phone.
+    private suspend fun resolveUrl(song: Song): String? =
+        cachedUrl(song) ?: extractedUrl(song)
+
+    private suspend fun cachedUrl(song: Song): String? =
+        try {
+            withTimeoutOrNull(BACKEND_TIMEOUT_MS) {
+                val response = RetrofitClient.api.getStream(
+                    youtubeId = song.id,
+                    title = song.title,
+                    artist = song.artist
+                )
+                if (response.isSuccessful) response.body()?.streamUrl else null
+            }
+        } catch (e: CancellationException) {
+            throw e   // we cancelled it ourselves, so this is not a failure
+        } catch (e: Exception) {
+            Log.w(TAG, "Backend lookup failed for ${song.id}", e)
+            null
+        }
+
+    private suspend fun extractedUrl(song: Song): String? =
+        try {
+            YoutubeExtractor.getAudioUrl(song.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Extraction failed for ${song.id}", e)
+            null
+        }
 
     // Start playback of a resolved URL as the sole current item.
     private fun playUrl(url: String, song: Song) {
@@ -205,28 +265,43 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             .build()
     }
 
-    // Resolve the next queued song and append it so auto-advance is seamless.
+    // Queue the next playable song behind the current one, so auto-advance is
+    // seamless. Safe to call twice: it replaces whatever was queued before.
     private fun prepareNext() {
-        val nextIndex = currentIndex + 1
-        if (nextIndex >= queue.size) return
+        prepareJob?.cancel()
 
-        val nextSong = queue[nextIndex]
+        val player = controller ?: return
+        val following = player.currentMediaItemIndex + 1
+        if (following < player.mediaItemCount) {
+            player.removeMediaItems(following, player.mediaItemCount)
+        }
 
-        viewModelScope.launch {
-            val url = resolveUrl(nextSong)
-            if (url != null) {
-                val item = buildMediaItem(url, nextSong)
-                controller?.addMediaItem(item)
+        val upcoming = queue.drop(currentIndex + 1)
+        prepareJob = viewModelScope.launch {
+            for (song in upcoming) {
+                val url = resolveUrl(song) ?: continue
+                controller?.addMediaItem(buildMediaItem(url, song))
+                return@launch
             }
         }
     }
 
-    // Toggle between play and pause.
+    // Toggle between play and pause. After an error, play loads the song again.
     fun togglePlayPause() {
-        if (controller?.isPlaying == true) {
-            controller?.pause()
+        val player = controller ?: return
+        val song = _currentSong.value ?: return
+        if (playJob?.isActive == true) return   // still loading
+
+        if (player.isPlaying) {
+            player.pause()
+        } else if (isLoaded(song)) {
+            player.play()
         } else {
-            controller?.play()
+            if (queue.isEmpty()) {
+                queue = listOf(song)
+                currentIndex = 0
+            }
+            startAt(currentIndex, skipFailures = false)
         }
     }
 
@@ -237,22 +312,26 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             if (newValue) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
-    // Skip to the next song in the queue (manual).
+    // Skip to the next song in the queue (manual), looping at the end.
     fun playNext() {
-        val nextIndex = currentIndex + 1
-        if (nextIndex < queue.size) {
-            controller?.seekToNextMediaItem()
-        } else if (queue.isNotEmpty()) {
-            // At the end -> loop to the first song.
-            play(queue, 0)
+        if (queue.isEmpty()) return
+        val player = controller ?: return
+
+        val nextIsReady = playJob?.isActive != true &&
+                isLoaded(queue[currentIndex]) &&
+                player.hasNextMediaItem()
+
+        if (nextIsReady) {
+            player.seekToNextMediaItem()
+        } else {
+            startAt((currentIndex + 1) % queue.size, skipFailures = true)
         }
     }
 
     // Skip to the previous song in the queue (manual).
     fun playPrevious() {
         if (currentIndex - 1 < 0) return
-        currentIndex -= 1
-        resolveAndPlay(queue[currentIndex])
+        startAt(currentIndex - 1, skipFailures = false)
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -260,6 +339,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _sleepTimerMinutes.value = minutes
         sleepTimerJob = viewModelScope.launch {
             delay(minutes * 60_000L)
+            playJob?.cancel()
             controller?.pause()
             _sleepTimerMinutes.value = null
         }

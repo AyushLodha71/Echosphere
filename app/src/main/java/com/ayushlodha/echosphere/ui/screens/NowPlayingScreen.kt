@@ -41,6 +41,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.navigation.NavController
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import kotlinx.coroutines.withTimeoutOrNull
 import com.ayushlodha.echosphere.viewmodel.PlayerViewModel
 import com.ayushlodha.echosphere.viewmodel.PlaylistViewModel
 import androidx.compose.runtime.collectAsState
@@ -49,6 +54,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.platform.LocalContext
 import android.widget.Toast
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(
@@ -70,6 +82,16 @@ fun NowPlayingScreen(
     var showSleepDialog by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    var showMenu by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val sourcePlaylistId by playerViewModel.sourcePlaylistId.collectAsState()
+    val sourceId = sourcePlaylistId   // plain val, so Kotlin can smart cast it
+    val canRemove by remember(sourceId, nowPlayingSong.id) {
+        if (sourceId == null) flowOf(false)
+        else playlistViewModel.isSongInPlaylist(sourceId, nowPlayingSong.id)
+    }.collectAsState(initial = false)
+
     // -----------------------------------------
     // Bottom sheet state
     // showSheet   → controls whether sheet is visible
@@ -98,8 +120,41 @@ fun NowPlayingScreen(
             IconButton(onClick = { navController.popBackStack() }) {
                 Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Back")
             }
-            IconButton(onClick = { showAddToPlaylistDialog = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = "More")
+            Box {
+                IconButton(onClick = { showMenu = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More")
+                }
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Add to playlist") },
+                        onClick = { showMenu = false; showAddToPlaylistDialog = true }
+                    )
+                    if (sourceId != null && canRemove) {
+                        DropdownMenuItem(
+                            text = { Text("Remove from this playlist") },
+                            onClick = {
+                                showMenu = false
+                                val song = nowPlayingSong   // the next song may start before Undo is tapped
+                                scope.launch {
+                                    val position = playlistViewModel.removeSongFromPlaylist(sourceId, song.id)
+                                        ?: return@launch
+
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    val result = withTimeoutOrNull(5_000) {
+                                        snackbarHostState.showSnackbar(
+                                            message = "Removed from playlist",
+                                            actionLabel = "Undo",
+                                            duration = SnackbarDuration.Indefinite
+                                        )
+                                    }
+                                    if (result == SnackbarResult.ActionPerformed) {
+                                        playlistViewModel.restoreSong(sourceId, song.id, position)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
             }
         }
         // ┌-----------------------------┐
@@ -255,6 +310,11 @@ fun NowPlayingScreen(
             }
         }
     }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        SnackbarHost(hostState = snackbarHostState)
+    }
+
     if (showAddToPlaylistDialog) {
         AlertDialog(
             onDismissRequest = { showAddToPlaylistDialog = false },

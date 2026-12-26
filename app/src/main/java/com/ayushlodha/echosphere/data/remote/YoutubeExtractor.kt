@@ -1,5 +1,6 @@
 package com.ayushlodha.echosphere.data.remote
 
+import com.ayushlodha.echosphere.data.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
@@ -11,6 +12,7 @@ object YoutubeExtractor {
     // Make sure NewPipe is initialized exactly once with our Downloader.
     private var initialized = false
 
+    @Synchronized   // a song and its mix can be requested at the same time
     private fun ensureInit() {
         if (!initialized) {
             NewPipe.init(NewPipeDownloader())
@@ -36,5 +38,28 @@ object YoutubeExtractor {
 
         val best = audioStreams.maxByOrNull { it.averageBitrate }
         return@withContext best?.content   // the actual audio URL
+    }
+
+    // YouTube's own "Mix" for a video: about 25 similar songs, starting with itself.
+    // Uses no API quota.
+    suspend fun getMix(youtubeId: String): List<Song> = withContext(Dispatchers.IO) {
+        ensureInit()
+
+        val mix = ServiceList.YouTube.getPlaylistExtractor(
+            "https://www.youtube.com/watch?v=$youtubeId&list=RD$youtubeId"
+        )
+        mix.fetchPage()
+
+        mix.initialPage.items.map { item ->
+            val id = item.url.substringAfter("v=")
+            Song(
+                id = id,
+                title = item.name,
+                artist = item.uploaderName ?: "",
+                thumbnailId = id,
+                duration = item.duration,   // in seconds, -1 for a livestream
+                streamUrl = null
+            )
+        }
     }
 }

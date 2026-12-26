@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Slider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +44,17 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import com.ayushlodha.echosphere.viewmodel.PlayerViewModel
 import com.ayushlodha.echosphere.viewmodel.PlaylistViewModel
@@ -77,9 +87,7 @@ fun NowPlayingScreen(
     val nowPlayingSong = currentSong!!
     val isLiked by playlistViewModel.isSongLiked(nowPlayingSong.id).collectAsState(initial = false)
     val repeatOne by playerViewModel.repeatOne.collectAsState()
-    val sleepTimerMinutes by playerViewModel.sleepTimerMinutes.collectAsState()
     val userPlaylists by playlistViewModel.playlists.collectAsState(initial = emptyList())
-    var showSleepDialog by remember { mutableStateOf(false) }
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
@@ -200,23 +208,8 @@ fun NowPlayingScreen(
         // │  ----●------------------    │  ← progress slider
         // │  0:00                3:21   │  ← timestamps
         // └-----------------------------┘
-        Slider(
-            value = 0.3f,
-            onValueChange = { }
-        )
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-        ) {
-            Text(
-                text = "0:00",
-            )
-            Text(
-                text = "3:21",
-            )
-        }
+        SongProgress(songId = nowPlayingSong.id, playerViewModel = playerViewModel)
+
         // ┌-----------------------------┐
         // │  🔀   ⏮   ▶   ⏭   ⏱     │  ← playback controls
         // └-----------------------------┘
@@ -251,16 +244,7 @@ fun NowPlayingScreen(
                         MaterialTheme.colorScheme.onSurface
                 )
             }
-            IconButton(onClick = { showSleepDialog = true }) {
-                Icon(
-                    Icons.Default.Timer,
-                    contentDescription = if (sleepTimerMinutes != null) "Sleep timer on" else "Sleep timer",
-                    tint = if (sleepTimerMinutes != null)
-                        MaterialTheme.colorScheme.primary
-                    else
-                        MaterialTheme.colorScheme.onSurface
-                )
-            }
+            SleepTimerButton(playerViewModel)
         }
         Spacer(modifier = Modifier.weight(1f))
         // ┌-----------------------------┐
@@ -292,7 +276,7 @@ fun NowPlayingScreen(
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
             ) {
-                listOf("Playlist", "Lyrics", "Related").forEachIndexed { index, label ->
+                listOf("Up Next", "Lyrics").forEachIndexed { index, label ->
                     TextButton(
                         onClick = { selectedTab = index; showSheet = true },
                         modifier = Modifier.weight(1f)
@@ -353,50 +337,7 @@ fun NowPlayingScreen(
             }
         )
     }
-    if (showSleepDialog) {
-        AlertDialog(
-            onDismissRequest = { showSleepDialog = false },
-            title = { Text("Sleep timer") },
-            text = {
-                Column {
-                    listOf(15, 30, 45, 60).forEach { minutes ->
-                        Text(
-                            text = "$minutes minutes",
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    playerViewModel.setSleepTimer(minutes)
-                                    Toast.makeText(context, "Sleep timer set for $minutes min", Toast.LENGTH_SHORT).show()
-                                    showSleepDialog = false
-                                }
-                                .padding(vertical = 12.dp)
-                        )
-                    }
-                    if (sleepTimerMinutes != null) {
-                        Text(
-                            text = "Turn off",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    playerViewModel.cancelSleepTimer()
-                                    showSleepDialog = false
-                                }
-                                .padding(vertical = 12.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = { },
-            dismissButton = {
-                TextButton(onClick = { showSleepDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
+
     // -----------------------------------------
     // Bottom Sheet
     // -----------------------------------------
@@ -418,7 +359,7 @@ fun NowPlayingScreen(
                     .fillMaxWidth()
                     .padding(vertical = 8.dp)
             ) {
-                listOf("Playlist", "Lyrics", "Related").forEachIndexed { index, label ->
+                listOf("Up Next", "Lyrics",).forEachIndexed { index, label ->
                     TextButton(
                         onClick = { selectedTab = index; showSheet = true },
                         modifier = Modifier.weight(1f)
@@ -435,9 +376,8 @@ fun NowPlayingScreen(
                 }
             }
             when (selectedTab) {
-                0 -> PlaylistTab()
-                1 -> LyricsTab()
-                2 -> RelatedTab()
+                0 -> UpNextTab(playerViewModel)
+                1 -> LyricsTab(playerViewModel)
             }
         }
     }
@@ -446,14 +386,104 @@ fun NowPlayingScreen(
 // Tab content composables
 // -----------------------------------------
 @Composable
-fun PlaylistTab() {
-    Text("Playlist coming soon", modifier = Modifier.padding(16.dp))
-}
-@Composable
 fun LyricsTab() {
     Text("Lyrics coming soon", modifier = Modifier.padding(16.dp))
 }
+
 @Composable
-fun RelatedTab() {
-    Text("Related coming soon", modifier = Modifier.padding(16.dp))
+private fun SongProgress(songId: String, playerViewModel: PlayerViewModel) {
+    val progress by playerViewModel.progress.collectAsState()
+
+    // Where the finger is, from 0 to 1, or null when not dragging.
+    var dragFraction by remember { mutableStateOf<Float?>(null) }
+
+    LaunchedEffect(songId) {
+        dragFraction = null
+        while (true) {
+            playerViewModel.refreshProgress()
+            delay(500)
+        }
+    }
+
+    val lengthMs = progress.durationMs
+    val playedFraction =
+        if (lengthMs > 0) (progress.positionMs.toFloat() / lengthMs).coerceIn(0f, 1f) else 0f
+    val shownMs = dragFraction?.let { (it * lengthMs).toLong() } ?: progress.positionMs
+
+    SeekBar(
+        playedFraction = playedFraction,
+        dragFraction = { dragFraction },
+        enabled = lengthMs > 0,
+        onDrag = { dragFraction = it },
+        onDragEnd = { finished ->
+            val target = dragFraction
+            if (finished && target != null) {
+                playerViewModel.seekTo((target * lengthMs).toLong())
+            }
+            dragFraction = null
+        }
+    )
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(timeText(shownMs))
+        Text(timeText(lengthMs))
+    }
+}
+
+@Composable
+private fun SeekBar(
+    playedFraction: Float,
+    dragFraction: () -> Float?,
+    enabled: Boolean,
+    onDrag: (Float) -> Unit,
+    onDragEnd: (finished: Boolean) -> Unit
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+
+    // The gesture code below keeps running, so it needs the newest callbacks.
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)   // taller than the line, so it is easy to grab
+            .systemGestureExclusion()   // no back gesture when starting here
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    currentOnDrag((down.position.x / size.width).coerceIn(0f, 1f))
+
+                    val finished = drag(down.id) { change ->
+                        change.consume()
+                        currentOnDrag((change.position.x / size.width).coerceIn(0f, 1f))
+                    }
+                    currentOnDragEnd(finished)
+                }
+            }
+    ) {
+        // Reading the finger position here only redraws, without rebuilding anything.
+        val dragging = dragFraction()
+        val x = size.width * (dragging ?: playedFraction)
+        val y = size.height / 2
+        val lineWidth = 4.dp.toPx()
+
+        drawLine(trackColor, Offset(0f, y), Offset(size.width, y), lineWidth, StrokeCap.Round)
+        drawLine(activeColor, Offset(0f, y), Offset(x, y), lineWidth, StrokeCap.Round)
+        drawCircle(
+            color = activeColor,
+            radius = if (dragging != null) 10.dp.toPx() else 7.dp.toPx(),
+            center = Offset(x, y)
+        )
+    }
+}
+
+private fun timeText(ms: Long): String {
+    val seconds = ms / 1000
+    return "%d:%02d".format(seconds / 60, seconds % 60)
 }

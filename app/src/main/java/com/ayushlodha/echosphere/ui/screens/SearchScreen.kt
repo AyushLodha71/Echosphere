@@ -68,8 +68,10 @@ fun SearchScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            val songs = results.map { it.toSong() }
-                            playerViewModel.play(songs, results.indexOf(result))
+                            playerViewModel.playWithRecommendations(
+                                song = result.toSong(),
+                                results = results.map { it.toSong() }
+                            )
                         }
                         .padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically

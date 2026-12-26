@@ -21,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import com.ayushlodha.echosphere.ui.navigation.Screen
 import com.ayushlodha.echosphere.viewmodel.PlayerViewModel
@@ -31,6 +33,15 @@ fun MiniPlayer(navController: NavHostController, playerViewModel: PlayerViewMode
     // Observe the real current song + play state from the ViewModel
     val currentSong by playerViewModel.currentSong.collectAsState()
     val isPlaying by playerViewModel.isPlaying.collectAsState()
+
+    val progress by playerViewModel.progress.collectAsState()
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            playerViewModel.refreshProgress()
+            delay(500)
+        }
+    }
 
     // If nothing is playing yet, don't show the mini player at all
     if (currentSong == null) return
@@ -78,7 +89,7 @@ fun MiniPlayer(navController: NavHostController, playerViewModel: PlayerViewMode
         }
 
         LinearProgressIndicator(
-            progress = { 0.3f },   // still fake progress; real progress comes later
+            progress = { progress.positionMs.toFloat() / progress.durationMs.coerceAtLeast(1) },
             modifier = Modifier.fillMaxWidth()
         )
     }

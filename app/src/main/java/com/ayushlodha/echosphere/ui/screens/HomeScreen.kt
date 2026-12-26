@@ -1,6 +1,5 @@
 package com.ayushlodha.echosphere.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
@@ -37,10 +35,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
 import com.ayushlodha.echosphere.data.local.ListeningSummary
 import com.ayushlodha.echosphere.data.local.SongStats
 import com.ayushlodha.echosphere.data.model.Song
+import com.ayushlodha.echosphere.ui.components.SongRow
 import com.ayushlodha.echosphere.ui.navigation.Screen
 import com.ayushlodha.echosphere.viewmodel.PlayerViewModel
 import com.ayushlodha.echosphere.viewmodel.StatsPeriod
@@ -59,6 +57,8 @@ fun HomeScreen(
     val summary by statsViewModel.summary.collectAsState(initial = ListeningSummary())
     val topSongs by statsViewModel.topSongs.collectAsState(initial = emptyList())
     val topPlaylist by statsViewModel.topPlaylist.collectAsState(initial = null)
+
+    val currentSong by playerViewModel.currentSong.collectAsState()
 
     var showAll by remember { mutableStateOf(false) }
     val shownSongs = if (showAll) topSongs else topSongs.take(TOP_SONGS_SHOWN)
@@ -154,9 +154,14 @@ fun HomeScreen(
         }
 
         itemsIndexed(shownSongs, key = { _, stats -> stats.songId }) { index, stats ->
-            TopSongRow(
+            SongRow(
                 rank = index + 1,
-                stats = stats,
+                songId = stats.songId,
+                title = stats.title,
+                detail = playsText(stats),
+                isCurrent = stats.songId == currentSong?.id,
+                // The list already has space around and between its items.
+                contentPadding = PaddingValues(0.dp),
                 onClick = {
                     playerViewModel.play(topSongs.map { it.toSong() }, index)
                     navController.navigate(Screen.NowPlaying.route)
@@ -178,44 +183,6 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun TopSongRow(rank: Int, stats: SongStats, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = "$rank",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.width(32.dp)
-        )
-        AsyncImage(
-            model = "https://i.ytimg.com/vi/${stats.songId}/hqdefault.jpg",
-            contentDescription = null,
-            modifier = Modifier.size(56.dp)
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp)
-        ) {
-            Text(
-                text = stats.title,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = playsText(stats),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

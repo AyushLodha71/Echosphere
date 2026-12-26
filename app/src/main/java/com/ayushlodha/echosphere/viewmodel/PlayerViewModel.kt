@@ -87,6 +87,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _queueSongs = MutableStateFlow<List<Song>>(emptyList())
     val queueSongs: StateFlow<List<Song>> = _queueSongs.asStateFlow()
 
+    // True while startMix() is looking for songs.
+    private val _isMixLoading = MutableStateFlow(false)
+    val isMixLoading: StateFlow<Boolean> = _isMixLoading.asStateFlow()
+
     private var queue: List<Song> = emptyList()
         set(value) {
             field = value
@@ -234,6 +238,40 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 controller?.hasNextMediaItem() == false
             ) {
                 prepareNext()
+            }
+        }
+    }
+
+    // Replace the queue with songs similar to the current one, which keeps playing.
+    // If there are none, the queue stays as it was.
+    fun startMix(onNotFound: () -> Unit) {
+        val seed = _currentSong.value ?: return
+
+        extendJob?.cancel()
+        _isMixLoading.value = true
+        extendJob = viewModelScope.launch {
+            try {
+                val mix = mixFor(seed)
+
+                // If a song is still loading, let it finish with the old queue.
+                while (playJob?.isActive == true) playJob?.join()
+
+                // Usually still the seed, unless the song changed in the meantime.
+                val current = _currentSong.value ?: return@launch
+                val similar = pickRecommendations(mix, listOf(seed, current))
+                Log.i(TAG, "Mix of ${seed.title} has ${similar.size} songs")
+                if (similar.isEmpty()) {
+                    onNotFound()
+                    return@launch
+                }
+
+                _sourcePlaylistId.value = null     // no longer playing the playlist
+                searchResults = emptyList()        // lets the queue keep growing
+                queue = listOf(current) + similar
+                currentIndex = 0
+                prepareNext()                      // swaps out the old next song
+            } finally {
+                _isMixLoading.value = false
             }
         }
     }

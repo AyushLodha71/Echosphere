@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 object YoutubeExtractor {
 
@@ -38,6 +40,31 @@ object YoutubeExtractor {
 
         val best = audioStreams.maxByOrNull { it.averageBitrate }
         return@withContext best?.content   // the actual audio URL
+    }
+
+    // Searches YouTube from the phone, videos only. Uses no API quota.
+    suspend fun search(query: String): List<SearchResult> = withContext(Dispatchers.IO) {
+        ensureInit()
+
+        val search = ServiceList.YouTube.getSearchExtractor(
+            query,
+            listOf(YoutubeSearchQueryHandlerFactory.VIDEOS),
+            ""   // YouTube's normal order
+        )
+        search.fetchPage()
+
+        search.initialPage.items
+            .filterIsInstance<StreamInfoItem>()
+            .map { item ->
+                val id = item.url.substringAfter("v=")
+                SearchResult(
+                    id = id,
+                    title = item.name,
+                    artist = item.uploaderName ?: "",
+                    thumbnailId = id,
+                    duration = item.duration   // in seconds, -1 for a livestream
+                )
+            }
     }
 
     // YouTube's own "Mix" for a video: about 25 similar songs, starting with itself.

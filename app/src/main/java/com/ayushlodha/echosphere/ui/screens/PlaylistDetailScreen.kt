@@ -1,7 +1,6 @@
 package com.ayushlodha.echosphere.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,8 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
 import com.ayushlodha.echosphere.data.model.Song
+import com.ayushlodha.echosphere.ui.components.SongRow
 import com.ayushlodha.echosphere.viewmodel.PlayerViewModel
 import com.ayushlodha.echosphere.viewmodel.PlaylistViewModel
 import kotlinx.coroutines.launch
@@ -65,6 +64,8 @@ fun PlaylistDetailScreen(
 
     val playlist by playlistViewModel.getPlaylist(playlistId)
         .collectAsState(initial = null)
+
+    val currentSong by playerViewModel.currentSong.collectAsState()
 
     var showDeleteDialog by remember { mutableStateOf(false) }
 
@@ -96,9 +97,12 @@ fun PlaylistDetailScreen(
     // The Box lets the undo bar float over the bottom of the list.
     Box(modifier = Modifier.fillMaxSize()) {
 
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        Column(modifier = Modifier.fillMaxSize()) {
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+            ) {
                 IconButton(onClick = { navController.popBackStack() }) {
                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Back")
                 }
@@ -130,6 +134,7 @@ fun PlaylistDetailScreen(
                     itemsIndexed(songs, key = { _, song -> song.id }) { index, song ->
                         SwipeableSongRow(
                             song = song,
+                            isCurrent = song.id == currentSong?.id,
                             onClick = { playerViewModel.play(songs, index, playlistId) },
                             onRemove = { removeWithUndo(song) }
                         )
@@ -169,11 +174,12 @@ fun PlaylistDetailScreen(
     }
 }
 
-// One song. Swipe right to left, or use the three dot menu, to remove it.
+// One song. Swipe right to left to remove it.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableSongRow(
     song: Song,
+    isCurrent: Boolean,
     onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -210,38 +216,15 @@ private fun SwipeableSongRow(
             }
         }
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                // Solid background, so the red only shows while swiping.
-                .background(MaterialTheme.colorScheme.background)
-                .clickable(onClick = onClick)
-                .padding(vertical = 8.dp)
-        ) {
-            AsyncImage(
-                model = "https://i.ytimg.com/vi/${song.thumbnailId}/hqdefault.jpg",
-                contentDescription = song.title,
-                modifier = Modifier.size(56.dp)
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 12.dp)
-            ) {
-                Text(
-                    text = song.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+        SongRow(
+            songId = song.id,
+            title = song.title,
+            detail = song.artist,
+            isCurrent = isCurrent,
+            onClick = onClick,
+            durationSeconds = song.duration,
+            // Solid background, so the red only shows while swiping.
+            modifier = Modifier.background(MaterialTheme.colorScheme.background)
+        )
     }
 }

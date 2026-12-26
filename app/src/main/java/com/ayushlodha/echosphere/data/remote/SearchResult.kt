@@ -6,7 +6,8 @@ data class SearchResult(
     val id: String,
     val title: String,
     val artist: String,
-    val thumbnailId: String?
+    val thumbnailId: String?,
+    val duration: Long = 0L   // seconds, 0 when the backend did the search
 )
 
 fun SearchResult.toSong(): Song {
@@ -15,7 +16,7 @@ fun SearchResult.toSong(): Song {
         title = this.title,
         artist = this.artist,
         thumbnailId = this.thumbnailId,
-        duration = 0L,
+        duration = this.duration,
         streamUrl = null
     )
 }

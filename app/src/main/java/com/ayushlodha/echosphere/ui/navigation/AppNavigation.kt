@@ -7,6 +7,7 @@ import androidx.navigation.NavHostController
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
+import com.ayushlodha.echosphere.ui.screens.DownloadsScreen
 import com.ayushlodha.echosphere.ui.screens.HomeScreen
 import com.ayushlodha.echosphere.ui.screens.LibraryScreen
 import com.ayushlodha.echosphere.ui.screens.NowPlayingScreen
@@ -35,6 +36,10 @@ fun AppNavigation(
 
         composable(Screen.Library.route) {
             LibraryScreen(playlistViewModel = playlistViewModel, navController = navController)
+        }
+
+        composable(Screen.Downloads.route) {
+            DownloadsScreen(playerViewModel, navController)
         }
 
         composable(Screen.NowPlaying.route) {

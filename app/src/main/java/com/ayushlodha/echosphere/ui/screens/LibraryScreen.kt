@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.AlertDialog
@@ -36,8 +37,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
+import com.ayushlodha.echosphere.data.local.DownloadStatus
 import com.ayushlodha.echosphere.ui.navigation.Screen
+import com.ayushlodha.echosphere.viewmodel.DownloadViewModel
 import com.ayushlodha.echosphere.viewmodel.PlaylistViewModel
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.IconButton
@@ -54,7 +58,8 @@ private fun colorFromName(name: String): Color {
 fun LibraryScreen(
     playlistViewModel: PlaylistViewModel,
     navController: NavController,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    downloadViewModel: DownloadViewModel = viewModel()
 ) {
     var showDialog by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
@@ -62,6 +67,9 @@ fun LibraryScreen(
     var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
 
     val playlists by playlistViewModel.playlists.collectAsState(initial = emptyList())
+
+    val downloads by downloadViewModel.downloads.collectAsState(initial = emptyList())
+    val downloadedCount = downloads.count { it.status == DownloadStatus.DOWNLOADED }
 
     val songCounts by playlistViewModel.songCounts.collectAsState(initial = emptyMap())
 
@@ -100,6 +108,32 @@ fun LibraryScreen(
                     ) {
                         Icon(
                             Icons.Default.Favorite,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            // Downloads — everything that plays without internet.
+            item {
+                LibraryCard(
+                    label = "Downloads",
+                    onClick = { navController.navigate(Screen.Downloads.route) },
+                    subtitle = songCountText(downloadedCount)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF00897B), Color(0xFF4DB6AC))
+                                )
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Download,
                             contentDescription = null,
                             tint = Color.White
                         )

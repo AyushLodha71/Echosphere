@@ -1,6 +1,5 @@
 package com.ayushlodha.echosphere.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,8 +12,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -22,13 +21,9 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +34,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.ayushlodha.echosphere.data.model.Song
-import com.ayushlodha.echosphere.ui.components.SongRow
+import com.ayushlodha.echosphere.ui.components.PlaylistDownloadButton
+import com.ayushlodha.echosphere.ui.components.SwipeableSongRow
+import com.ayushlodha.echosphere.ui.components.downloadSummary
+import com.ayushlodha.echosphere.ui.components.statusById
+import com.ayushlodha.echosphere.viewmodel.DownloadViewModel
 import com.ayushlodha.echosphere.viewmodel.PlayerViewModel
 import com.ayushlodha.echosphere.viewmodel.PlaylistViewModel
 import kotlinx.coroutines.launch
@@ -57,7 +57,8 @@ fun PlaylistDetailScreen(
     playlistId: Long,
     playlistViewModel: PlaylistViewModel,
     playerViewModel: PlayerViewModel,
-    navController: NavController
+    navController: NavController,
+    downloadViewModel: DownloadViewModel = viewModel()
 ) {
     val songs by playlistViewModel.getSongsInPlaylist(playlistId)
         .collectAsState(initial = emptyList())
@@ -66,6 +67,9 @@ fun PlaylistDetailScreen(
         .collectAsState(initial = null)
 
     val currentSong by playerViewModel.currentSong.collectAsState()
+
+    val downloads by downloadViewModel.downloads.collectAsState(initial = emptyList())
+    val downloadStatuses = downloads.statusById()
 
     var showDeleteDialog by remember { mutableStateOf(false) }
 
@@ -114,11 +118,18 @@ fun PlaylistDetailScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = songCountText(songs.size),
+                        text = songCountText(songs.size) + downloadSummary(songs, downloadStatuses),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (songs.isNotEmpty()) {
+                    IconButton(onClick = { playerViewModel.playShuffled(songs, playlistId) }) {
+                        Icon(Icons.Default.Shuffle, contentDescription = "Shuffle play")
+                    }
+                }
+                PlaylistDownloadButton(songs, downloadStatuses, downloadViewModel)
+
                 // Liked Songs is built in, so it cannot be deleted.
                 if (playlistId != PlaylistViewModel.LIKED_PLAYLIST_ID) {
                     IconButton(onClick = { showDeleteDialog = true }) {
@@ -136,7 +147,8 @@ fun PlaylistDetailScreen(
                             song = song,
                             isCurrent = song.id == currentSong?.id,
                             onClick = { playerViewModel.play(songs, index, playlistId) },
-                            onRemove = { removeWithUndo(song) }
+                            onRemove = { removeWithUndo(song) },
+                            download = downloadStatuses[song.id]
                         )
                     }
                 }
@@ -170,61 +182,6 @@ fun PlaylistDetailScreen(
                     Text("Cancel")
                 }
             }
-        )
-    }
-}
-
-// One song. Swipe right to left to remove it.
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SwipeableSongRow(
-    song: Song,
-    isCurrent: Boolean,
-    onClick: () -> Unit,
-    onRemove: () -> Unit
-) {
-
-    // Must be swiped at least halfway to count.
-    val dismissState = rememberSwipeToDismissBoxState(
-        positionalThreshold = { totalDistance -> totalDistance * 0.5f }
-    )
-
-    LaunchedEffect(dismissState.currentValue) {
-        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-            onRemove()
-            // Reset, so the row is not still "swiped" when Undo brings it back.
-            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-        }
-    }
-
-    SwipeToDismissBox(
-        state = dismissState,
-        enableDismissFromStartToEnd = false,
-        backgroundContent = {
-            Box(
-                contentAlignment = Alignment.CenterEnd,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.error)
-                    .padding(end = 20.dp)
-            ) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onError
-                )
-            }
-        }
-    ) {
-        SongRow(
-            songId = song.id,
-            title = song.title,
-            detail = song.artist,
-            isCurrent = isCurrent,
-            onClick = onClick,
-            durationSeconds = song.duration,
-            // Solid background, so the red only shows while swiping.
-            modifier = Modifier.background(MaterialTheme.colorScheme.background)
         )
     }
 }

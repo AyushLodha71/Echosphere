@@ -16,6 +16,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.ayushlodha.echosphere.EXTRA_PLAYLIST_ID
 import com.ayushlodha.echosphere.PlaybackService
+import com.ayushlodha.echosphere.data.download.SongFiles
 import com.ayushlodha.echosphere.data.model.Song
 import com.ayushlodha.echosphere.data.pickRecommendations
 import com.ayushlodha.echosphere.data.remote.RetrofitClient
@@ -42,6 +43,13 @@ private const val EXTEND_WHEN_LEFT = 3
 // Where the current song is, for the progress bars. Length is 0 while unknown.
 data class Progress(val positionMs: Long = 0, val durationMs: Long = 0)
 
+// What happens when a song or the queue ends.
+enum class LoopMode {
+    OFF,     // carry on with similar songs
+    QUEUE,   // start over with the same songs, and add no new ones
+    SONG     // repeat the current song
+}
+
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
 
     private var controller: MediaController? = null
@@ -56,8 +64,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _status = MutableStateFlow("")
     val status: StateFlow<String> = _status.asStateFlow()
 
-    private val _repeatOne = MutableStateFlow(false)
-    val repeatOne: StateFlow<Boolean> = _repeatOne.asStateFlow()
+    private val _loopMode = MutableStateFlow(LoopMode.OFF)
+    val loopMode: StateFlow<LoopMode> = _loopMode.asStateFlow()
+
+    private val _isShuffled = MutableStateFlow(false)
+    val isShuffled: StateFlow<Boolean> = _isShuffled.asStateFlow()
 
     // Time until the sleep timer stops the music, or null when it is off.
     private val _sleepTimeLeftMs = MutableStateFlow<Long?>(null)
@@ -76,9 +87,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private var extendJob: Job? = null    // finding more songs to recommend
 
-    // Search results to fall back on when YouTube has no mix. Null means the
-    // queue is a fixed list, such as a playlist, and should not grow.
+    // Search results to fall back on when YouTube has no mix. Null means the queue
+    // is a fixed list, such as a playlist, which only grows after its last song.
     private var searchResults: List<Song>? = null
+
+    // Songs added from a mix, so they do not count as part of the playlist.
+    private val recommendedIds = mutableSetOf<String>()
 
     // The song already retried with a phone link after a playback error.
     private var retriedOnPhone: String? = null
@@ -98,6 +112,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     private var currentIndex: Int = 0
 
+    // The queue's order before it was shuffled, or null when it is not.
+    private var unshuffledQueue: List<Song>? = null
+
+    // Songs played since the queue was set, so shuffling does not bring them back.
+    private val playedIds = mutableSetOf<String>()
+
     init {
         val sessionToken = SessionToken(
             application,
@@ -115,15 +135,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
-                        // Nothing left to play: either the end of the queue, or the next
-                        // song was not ready in time. Continue, looping back to the start.
-                        if (playbackState == Player.STATE_ENDED &&
-                            !_repeatOne.value &&
-                            queue.isNotEmpty() &&
-                            playJob?.isActive != true
-                        ) {
-                            startAt((currentIndex + 1) % queue.size, skipFailures = true)
-                        }
+                        if (playbackState != Player.STATE_ENDED ||
+                            _loopMode.value == LoopMode.SONG ||
+                            queue.isEmpty() ||
+                            playJob?.isActive == true
+                        ) return
+
+                        // Over, unless it loops. If a mix is still loading, extendQueue()
+                        // carries on once it arrives.
+                        val isLastSong = currentIndex == queue.lastIndex
+                        if (isLastSong && _loopMode.value == LoopMode.OFF) return
+
+                        // Otherwise the next song was just not ready in time.
+                        startAt((currentIndex + 1) % queue.size, skipFailures = true)
                     }
 
                     override fun onMediaItemTransition(
@@ -142,6 +166,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         currentIndex = index
                         _currentSong.value = queue[index]
+                        playedIds += queue[index].id
 
                         // Only a real move needs a new look-ahead, not a repeat of the same song.
                         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
@@ -162,6 +187,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (existing != null) {
                     _currentSong.value = songFromMediaItem(existing)
                     _isPlaying.value = newController.isPlaying
+                    if (newController.repeatMode == Player.REPEAT_MODE_ONE) {
+                        _loopMode.value = LoopMode.SONG
+                    }
                 }
             },
             MoreExecutors.directExecutor()
@@ -193,20 +221,67 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _sourcePlaylistId.value = playlistId
         extendJob?.cancel()
         searchResults = null
-        queue = songs
+        recommendedIds.clear()
+        playedIds.clear()
+        setQueue(songs, startIndex)
 
         // Tapping the paused song resumes it, but the queue behind it may have changed.
         if (isLoaded(songs[startIndex]) && controller?.isPlaying == false) {
             playJob?.cancel()
-            currentIndex = startIndex
             _currentSong.value = songs[startIndex]
+            playedIds += songs[startIndex].id
             _status.value = ""
             controller?.play()
             prepareNext()
             return
         }
 
-        startAt(startIndex, skipFailures = false)
+        startAt(currentIndex, skipFailures = false)
+    }
+
+    // Shuffle a playlist and start with a random song.
+    fun playShuffled(songs: List<Song>, playlistId: Long? = null) {
+        if (songs.isEmpty()) return
+        _isShuffled.value = true
+        play(songs, songs.indices.random(), playlistId)
+    }
+
+    // Fill the queue. When shuffling, the chosen song comes first.
+    private fun setQueue(songs: List<Song>, index: Int) {
+        if (_isShuffled.value) {
+            unshuffledQueue = songs
+            queue = listOf(songs[index]) + songs.filterIndexed { i, _ -> i != index }.shuffled()
+            currentIndex = 0
+        } else {
+            unshuffledQueue = null
+            queue = songs
+            currentIndex = index
+        }
+    }
+
+    // Shuffling mixes up the songs not played yet. Turning it off puts every song
+    // back in its original place. Either way the current song keeps playing.
+    fun toggleShuffle() {
+        _isShuffled.value = !_isShuffled.value
+        val current = queue.getOrNull(currentIndex) ?: return
+
+        if (_isShuffled.value) {
+            val others = queue.filter { it.id != current.id }
+            var (played, upcoming) = others.partition { it.id in playedIds }
+            if (upcoming.isEmpty()) {   // everything was played, so go again
+                played = emptyList()
+                upcoming = others
+            }
+            unshuffledQueue = queue
+            queue = played + current + upcoming.shuffled()
+        } else {
+            queue = unshuffledQueue ?: queue
+            unshuffledQueue = null
+        }
+        currentIndex = queue.indexOfFirst { it.id == current.id }
+
+        // The next song is a different one now. A song still loading does this itself.
+        if (playJob?.isActive != true) prepareNext()
     }
 
     // Play a song picked from search, followed by songs similar to it.
@@ -219,18 +294,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // Add similar songs when the queue is nearly over. They are based on the song
     // playing now, so the suggestions follow what is actually being listened to.
     private fun extendQueue() {
-        val fallback = searchResults ?: return
+        if (_loopMode.value == LoopMode.QUEUE || queue.isEmpty()) return
+
+        // A playlist waits for its last song, so the mix is based on that one.
+        val extendWhenLeft = if (searchResults == null) 0 else EXTEND_WHEN_LEFT
         val songsLeft = queue.size - 1 - currentIndex
-        if (songsLeft > EXTEND_WHEN_LEFT || extendJob?.isActive == true) return
+        if (songsLeft > extendWhenLeft || extendJob?.isActive == true) return
 
         val song = queue[currentIndex]
         extendJob = viewModelScope.launch {
             val more = pickRecommendations(mixFor(song), queue)
-                .ifEmpty { pickRecommendations(fallback, queue).take(5) }
+                .ifEmpty { pickRecommendations(searchResults.orEmpty(), queue).take(5) }
             Log.i(TAG, "Added ${more.size} songs similar to ${song.title}")
-            if (more.isEmpty()) return@launch
+            if (more.isEmpty() || _loopMode.value == LoopMode.QUEUE) return@launch
 
+            recommendedIds += more.map { it.id }
+            if (searchResults == null) searchResults = emptyList()   // it is a mix from here on
             queue = queue + more
+            unshuffledQueue = unshuffledQueue?.plus(more)
+
+            // The last song already ended while these were loading.
+            if (controller?.playbackState == Player.STATE_ENDED && playJob?.isActive != true) {
+                startAt(currentIndex + 1, skipFailures = true)
+                return@launch
+            }
 
             // The song playing may have had nothing after it until now.
             if (playJob?.isActive != true &&
@@ -267,8 +354,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
                 _sourcePlaylistId.value = null     // no longer playing the playlist
                 searchResults = emptyList()        // lets the queue keep growing
-                queue = listOf(current) + similar
-                currentIndex = 0
+                playedIds.clear()
+                playedIds += current.id
+                setQueue(listOf(current) + similar, 0)
                 prepareNext()                      // swaps out the old next song
             } finally {
                 _isMixLoading.value = false
@@ -311,24 +399,34 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         if (!onPhone) retriedOnPhone = null
 
         val songs = queue
-        val attempts = if (skipFailures) songs.size else 1
+        val attempts = when {
+            !skipFailures -> 1
+            _loopMode.value == LoopMode.QUEUE -> songs.size
+            else -> songs.size - index   // stop at the end instead of going round
+        }
 
         playJob = viewModelScope.launch {
             for (offset in 0 until attempts) {
                 val songIndex = (index + offset) % songs.size
                 val song = songs[songIndex]
-                currentIndex = songIndex
+                // Looked up each time, because shuffling can move it while loading.
+                currentIndex = queue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
                 _currentSong.value = song
                 _status.value = "Loading..."
 
                 val url = (if (onPhone) extractedUrl(song) else resolveUrl(song)) ?: continue
 
                 playUrl(url, song, startMs)
+                playedIds += song.id
                 _status.value = ""
                 prepareNext()
                 return@launch
             }
             _status.value = "Could not play song"
+
+            // The last songs of a playlist failed, so carry on with a mix instead.
+            // Only once, or a blocked connection would keep asking for more.
+            if (skipFailures && queue[currentIndex].id !in recommendedIds) extendQueue()
         }
     }
 
@@ -353,7 +451,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     // Backend cache first. On a miss, error or timeout, extract on the phone.
     private suspend fun resolveUrl(song: Song): String? =
-        cachedUrl(song) ?: extractedUrl(song)
+        downloadedUrl(song) ?: cachedUrl(song) ?: extractedUrl(song)
+
+    // The song's file on this phone, which needs no internet.
+    private fun downloadedUrl(song: Song): String? =
+        SongFiles.find(getApplication(), song.id)?.let { Uri.fromFile(it).toString() }
 
     private suspend fun cachedUrl(song: Song): String? =
         try {
@@ -392,11 +494,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     // Build a MediaItem (uri + mediaId + metadata) from a resolved URL and song.
     private fun buildMediaItem(url: String, song: Song): MediaItem {
-        Log.i(TAG, "${song.title} from ${Uri.parse(url).host}")
+        Log.i(TAG, "${song.title} from ${Uri.parse(url).host ?: "this phone"}")
 
         // Lets PlaybackService record which playlist the song was played from.
         val extras = Bundle()
-        _sourcePlaylistId.value?.let { extras.putLong(EXTRA_PLAYLIST_ID, it) }
+        val playlistId = _sourcePlaylistId.value
+        if (playlistId != null && song.id !in recommendedIds) {
+            extras.putLong(EXTRA_PLAYLIST_ID, playlistId)
+        }
 
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
@@ -423,7 +528,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             player.removeMediaItems(following, player.mediaItemCount)
         }
 
-        val upcoming = queue.drop(currentIndex + 1)
+        // When looping the queue, the first songs come after the last one.
+        val upcoming = queue.drop(currentIndex + 1) +
+                if (_loopMode.value == LoopMode.QUEUE) queue.take(currentIndex) else emptyList()
         prepareJob = viewModelScope.launch {
             for (song in upcoming) {
                 val url = resolveUrl(song) ?: continue
@@ -449,7 +556,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 queue = listOf(song)
                 currentIndex = 0
             }
-            startAt(currentIndex, skipFailures = false)
+            // After the whole queue has ended, play starts it again from the top.
+            val isOver = player.playbackState == Player.STATE_ENDED &&
+                    currentIndex == queue.lastIndex
+            startAt(if (isOver) 0 else currentIndex, skipFailures = false)
         }
     }
 
@@ -477,11 +587,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         refreshProgress()
     }
 
-    fun toggleRepeatOne() {
-        val newValue = !_repeatOne.value
-        _repeatOne.value = newValue
+    // One button: off, loop the queue, loop the song, off again.
+    fun nextLoopMode() {
+        val newMode = when (_loopMode.value) {
+            LoopMode.OFF -> LoopMode.QUEUE
+            LoopMode.QUEUE -> LoopMode.SONG
+            LoopMode.SONG -> LoopMode.OFF
+        }
+        _loopMode.value = newMode
+
+        // The player repeats a song by itself. Looping the queue is done here,
+        // because the player only ever holds the current song and the next one.
         controller?.repeatMode =
-            if (newValue) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            if (newMode == LoopMode.SONG) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+
+        // On the last song, this decides whether the first one comes next.
+        if (newMode != LoopMode.SONG &&
+            currentIndex == queue.lastIndex &&
+            playJob?.isActive != true
+        ) {
+            prepareNext()
+        }
     }
 
     // Skip to the next song in the queue (manual), looping at the end.

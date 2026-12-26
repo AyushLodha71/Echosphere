@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Downloading
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.ayushlodha.echosphere.data.local.DownloadStatus
 
 // How a song looks in every list: search, playlists, top songs and Up next.
 // Change it here and it changes everywhere.
@@ -42,6 +46,7 @@ fun SongRow(
     rank: Int? = null,             // number on the left, for top songs
     durationSeconds: Long = 0L,    // 0 when not known, which shows nothing
     enabled: Boolean = true,
+    download: DownloadStatus? = null,   // shows an icon before the detail line
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 ) {
     Row(
@@ -75,13 +80,19 @@ fun SongRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = readable(detail),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (download != null) DownloadIcon(download)
+                Text(
+                    text = readable(detail),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         if (durationSeconds != 0L) {
@@ -91,6 +102,31 @@ fun SongRow(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
+    }
+}
+
+@Composable
+private fun DownloadIcon(status: DownloadStatus) {
+    val modifier = Modifier.size(16.dp)
+    when (status) {
+        DownloadStatus.DOWNLOADED -> Icon(
+            Icons.Default.DownloadDone,
+            contentDescription = "Downloaded",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = modifier
+        )
+        DownloadStatus.QUEUED -> Icon(
+            Icons.Default.Downloading,
+            contentDescription = "Waiting to download",
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = modifier
+        )
+        DownloadStatus.FAILED -> Icon(
+            Icons.Default.ErrorOutline,
+            contentDescription = "Download failed",
+            tint = MaterialTheme.colorScheme.error,
+            modifier = modifier
+        )
     }
 }
 

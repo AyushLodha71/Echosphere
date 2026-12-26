@@ -9,8 +9,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.ayushlodha.echosphere.data.model.Song
 
 @Database(
-    entities = [Playlist::class, Song::class, PlaylistSongCrossRef::class, PlayEvent::class],
-    version = 3,
+    entities = [
+        Playlist::class,
+        Song::class,
+        PlaylistSongCrossRef::class,
+        PlayEvent::class,
+        Download::class
+    ],
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -18,6 +24,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
 
     abstract fun statsDao(): StatsDao
+
+    abstract fun downloadDao(): DownloadDao
 
     companion object {
         @Volatile
@@ -54,6 +62,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        // Adds the list of downloaded songs. Nothing else is touched.
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `downloads` (" +
+                            "`songId` TEXT NOT NULL, " +
+                            "`title` TEXT NOT NULL, " +
+                            "`artist` TEXT NOT NULL, " +
+                            "`duration` INTEGER NOT NULL, " +
+                            "`status` TEXT NOT NULL, " +
+                            "`sizeBytes` INTEGER NOT NULL, " +
+                            "`requestedAt` INTEGER NOT NULL, " +
+                            "PRIMARY KEY(`songId`))"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -61,7 +86,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "echosphere.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

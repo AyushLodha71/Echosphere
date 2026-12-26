@@ -20,10 +20,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +58,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import com.ayushlodha.echosphere.viewmodel.PlayerViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ayushlodha.echosphere.ui.components.DownloadMenuItem
+import com.ayushlodha.echosphere.viewmodel.DownloadViewModel
+import com.ayushlodha.echosphere.viewmodel.LoopMode
 import com.ayushlodha.echosphere.viewmodel.PlaylistViewModel
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.filled.Pause
@@ -76,7 +81,8 @@ import kotlinx.coroutines.launch
 fun NowPlayingScreen(
     navController: NavController,
     playerViewModel: PlayerViewModel,
-    playlistViewModel: PlaylistViewModel
+    playlistViewModel: PlaylistViewModel,
+    downloadViewModel: DownloadViewModel = viewModel()
 ) {
     val currentSong by playerViewModel.currentSong.collectAsState()
     val isPlaying by playerViewModel.isPlaying.collectAsState()
@@ -86,7 +92,9 @@ fun NowPlayingScreen(
     }
     val nowPlayingSong = currentSong!!
     val isLiked by playlistViewModel.isSongLiked(nowPlayingSong.id).collectAsState(initial = false)
-    val repeatOne by playerViewModel.repeatOne.collectAsState()
+    val downloads by downloadViewModel.downloads.collectAsState(initial = emptyList())
+    val loopMode by playerViewModel.loopMode.collectAsState()
+    val isShuffled by playerViewModel.isShuffled.collectAsState()
     val userPlaylists by playlistViewModel.playlists.collectAsState(initial = emptyList())
     var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -136,6 +144,12 @@ fun NowPlayingScreen(
                     DropdownMenuItem(
                         text = { Text("Add to playlist") },
                         onClick = { showMenu = false; showAddToPlaylistDialog = true }
+                    )
+                    DownloadMenuItem(
+                        song = nowPlayingSong,
+                        status = downloads.find { it.songId == nowPlayingSong.id }?.status,
+                        downloadViewModel = downloadViewModel,
+                        onDone = { showMenu = false }
                     )
                     if (sourceId != null && canRemove) {
                         DropdownMenuItem(
@@ -219,8 +233,15 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxWidth()
         ) {
-            IconButton(onClick = { }) {
-                Icon(Icons.Default.Shuffle, contentDescription = "Shuffle")
+            IconButton(onClick = { playerViewModel.toggleShuffle() }) {
+                Icon(
+                    Icons.Default.Shuffle,
+                    contentDescription = if (isShuffled) "Shuffle on" else "Shuffle off",
+                    tint = if (isShuffled)
+                        MaterialTheme.colorScheme.primary
+                    else
+                        MaterialTheme.colorScheme.onSurface
+                )
             }
             IconButton(onClick = { playerViewModel.playPrevious() }) {
                 Icon(Icons.Default.SkipPrevious, contentDescription = "PreviousSong")
@@ -234,14 +255,19 @@ fun NowPlayingScreen(
             IconButton(onClick = { playerViewModel.playNext() }) {
                 Icon(Icons.Default.SkipNext, contentDescription = "NextSong")
             }
-            IconButton(onClick = { playerViewModel.toggleRepeatOne() }) {
+            IconButton(onClick = { playerViewModel.nextLoopMode() }) {
                 Icon(
-                    Icons.Default.Repeat,
-                    contentDescription = if (repeatOne) "Repeat one on" else "Repeat one off",
-                    tint = if (repeatOne)
-                        MaterialTheme.colorScheme.primary
-                    else
+                    // The icon with a small 1 means only this song.
+                    if (loopMode == LoopMode.SONG) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                    contentDescription = when (loopMode) {
+                        LoopMode.OFF -> "Loop off"
+                        LoopMode.QUEUE -> "Looping the queue"
+                        LoopMode.SONG -> "Looping this song"
+                    },
+                    tint = if (loopMode == LoopMode.OFF)
                         MaterialTheme.colorScheme.onSurface
+                    else
+                        MaterialTheme.colorScheme.primary
                 )
             }
             SleepTimerButton(playerViewModel)
